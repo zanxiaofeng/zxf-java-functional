@@ -1,5 +1,9 @@
 # Java 函数式编程深度解析：从理论根基到 FP 与 OOP 的融合实践
 
+> **系列导航**：主篇（本文） → [姊妹篇：Java 函数式生态与领域建模参考](java-functional-ecosystem-guide.md) → [理论篇：函数式类型类知识体系](java-functional-typeclass-guide.md)。推荐按此顺序阅读。
+>
+> **版本基线**：仓库 Maven 工程使用 Java 21；本文第 1—8 章以 Java 21 为共同基线，9.1 节的 Gatherers 需要 Java 24，9.3 节的 Scoped Values 需要 Java 25，Structured Concurrency 在 Java 25 仍为预览 API。第 7 章三个示例相互独立，均为概念演示；涉及并行与性能的结论以实际基准测试为准。
+
 ## 目录
 
 - [1. 引言：函数式编程的本质与 Java 的演进之路](#1-引言函数式编程的本质与-java-的演进之路)
@@ -23,7 +27,7 @@ Java 8（2014 年）引入的 Lambda 表达式、函数式接口和 Stream API�
 
 理解 Java 中的函数式编程，不能仅仅停留在 "用 Lambda 简化代码" 的表层认知。真正的专家级理解需要深入三个层面：
 
-1. **理论层面**：理解 λ 演算、高阶函数、单子（Monad）等概念如何映射到 Java 的类型系统
+1. **理论层面**：理解 λ 演算、高阶函数、单子（Monad，详见[理论篇 3.3 节](java-functional-typeclass-guide.md#33-monad链式依赖与上下文压平)）等概念如何映射到 Java 的类型系统
 2. **实现层面**：掌握 JVM 如何将 Lambda 编译为字节码、Stream 管道如何融合（fusion）以避免中间集合分配
 3. **架构层面**：在企业级系统中，如何战略性地将 FP 与 OOP 结合，发挥各自的优势
 
@@ -99,7 +103,7 @@ List<Integer> doubled = original.stream()
 // 命令式：描述每一步操作
 List<String> result = new ArrayList<>();
 for (Order order : orders) {
-    if (order.getStatus() == Status.COMPLETED && order.getAmount() > 1000) {
+    if (order.getStatus() == Status.COMPLETED && order.getAmount().compareTo(new BigDecimal("1000")) > 0) {
         result.add(order.getCustomerEmail());
     }
 }
@@ -107,7 +111,7 @@ for (Order order : orders) {
 // 声明式：描述期望的结果
 List<String> result = orders.stream()
     .filter(o -> o.getStatus() == Status.COMPLETED)
-    .filter(o -> o.getAmount() > 1000)
+    .filter(o -> o.getAmount().compareTo(new BigDecimal("1000")) > 0)
     .map(Order::getCustomerEmail)
     .toList();
 ```
@@ -136,7 +140,7 @@ List<String> result = orders.stream()
 
 ### 3.1 函数式接口的本质与设计
 
-Java 中的函数式接口是只有一个抽象方法的接口，`@FunctionalInterface` 注解提供了编译期检查。JDK 在 `java.util.function` 包中定义了约 43 个标准函数式接口，构成了整个函数式编程的基础设施：
+Java 中的函数式接口是只有一个抽象方法的接口——不计与 `Object` 的 public 方法签名相同的抽象声明，例如 `Comparator.equals(Object)`；`@FunctionalInterface` 注解提供了编译期检查。JDK 在 `java.util.function` 包中定义了约 43 个标准函数式接口，构成了整个函数式编程的基础设施：
 
 ```java
 // 核心函数式接口族
@@ -205,7 +209,7 @@ Predicate<Order> completed = o -> o.getStatus() == Status.COMPLETED;
 
 // 有捕获：每次执行到这一行都会创建新的 Lambda 实例（复制 thresholds 的引用）
 OrderThresholds thresholds = config.current();
-Predicate<Order> expensive = o -> o.getAmount() > thresholds.limit();
+Predicate<Order> expensive = o -> o.getAmount().compareTo(thresholds.limit()) > 0;
 ```
 
 ### 3.3 闭包与变量捕获机制
@@ -213,10 +217,10 @@ Predicate<Order> expensive = o -> o.getAmount() > thresholds.limit();
 Lambda 捕获外部变量时，Java 要求这些变量必须是 **effectively final**。这一限制源于闭包的实现机制——捕获的变量值被复制到运行时生成的类中，而非引用共享：
 
 ```java
-int threshold = 100;  // effectively final
+BigDecimal threshold = new BigDecimal("100");  // effectively final
 
-// 编译器将 threshold 的值复制到生成的类中
-Predicate<Order> highValueFilter = order -> order.getAmount() > threshold;
+// 编译器将 threshold 的引用值复制到生成的类中
+Predicate<Order> highValueFilter = order -> order.getAmount().compareTo(threshold) > 0;
 
 // 以下代码将导致编译错误
 // threshold = 200;
@@ -268,7 +272,7 @@ orders -> filter -> map -> filter@ -> distinct -> Result
          |-------- 融合为单次遍历 --------|
 ```
 
-注意上图左侧说的是"把每个步骤写成独立的整趟循环"——手写单趟循环同样可以在一次遍历里完成全部步骤，融合并非 Stream 的专利；Stream 的价值在于把融合变成**库的自动保证**，而手工融合的管道在维护中很容易退化成左图形态。
+注意上图左侧说的是"把每个步骤写成独立的整趟循环"——手写单趟循环同样可以在一次遍历里完成全部步骤，融合并非 Stream 的专利；Stream 的价值在于让**当前 OpenJDK 实现**自动完成这种融合，而手工融合的管道在维护中很容易退化成左图形态。`Sink` 链是 JDK 类库实现机制，不是 Stream API 对所有实现作出的跨 JVM 优化保证。
 
 实现原理：`ReferencePipeline` 类通过 `opWrapSink` 方法将每个中间操作包装为一个 `Sink` 实例，形成责任链模式。当终止操作请求元素时，数据从源端推入（push model），依次经过每个 Sink 的处理：
 
@@ -295,7 +299,7 @@ Stream 的惰性求值（Lazy Evaluation）意味着中间操作不会立即执�
 ```java
 // findFirst/findAny：找到第一个匹配元素即停止
 Optional<Order> firstLargeOrder = orders.stream()
-    .filter(o -> o.getAmount() > 100_000)
+    .filter(o -> o.getAmount().compareTo(new BigDecimal("100_000")) > 0)
     .findFirst();  // 短路操作：找到即停止
 
 // anyMatch/allMatch/noneMatch：满足条件即停止
@@ -318,7 +322,7 @@ List<Order> top10 = orders.stream()
 var stats = orders.stream()
     .collect(Collectors.teeing(
         Collectors.counting(),
-        Collectors.summingDouble(Order::getAmount),
+        Collectors.summingDouble(o -> o.getAmount().doubleValue()),
         (count, total) -> Map.of("count", count, "total", total, "average", total / count)
     ));
 
@@ -352,9 +356,54 @@ long slowSum = numbers.stream().mapToLong(Integer::longValue).sum();  // 大量�
 long fastSum = IntStream.range(0, 1_000_000).asLongStream().sum();  // 无装箱，long 累加，与 8.1 节统一
 ```
 
-在企业级系统中，处理数值聚合时应始终使用原始类型特化流，并通过 JMH 验证性能假设。
+在企业级系统中，对可由 `int` / `long` / `double` 表达的数值热点路径，应优先评估原始类型特化流，并通过 JMH 验证性能假设；这不是用原始类型替代 `BigDecimal` 金额，也不意味着小集合上的每次聚合都值得为性能牺牲可读性。
 
 > **延伸阅读**：JDK Stream 长期缺失的 `zip`、`foldLeft`、元组等操作，可由轻量库 jOOλ 补齐；jOOQ 的 `fetchStream()` 则能把数据库查询直接变成函数式管道的数据源。见姊妹篇[《Java 函数式生态与领域建模参考》](java-functional-ecosystem-guide.md#32-jooλ给原生-stream-补齐的最后几块拼图) 3.2 与 4.3 节。
+
+### 4.6 reduce 契约、顺序折叠与并行边界
+
+`reduce` 的关键不是"能否编译"，而是函数契约是否成立：
+
+- 两参数 `reduce(identity, accumulator)` 要求 `identity` 是累加操作的单位元，且操作满足结合律；
+- 三参数 `reduce(identity, accumulator, combiner)` 还要求 `identity` 是 **combiner** 的单位元，combiner 满足结合律，并与 accumulator 兼容：`combiner(u, accumulator(identity, t))` 必须等价于 `accumulator(u, t)`；
+- 保持 encounter order 的归约**不要求交换律**。字符串拼接、列表拼接都不可交换，却可以结合，并能先分别处理有序分段再按顺序合并。
+
+因此 `(a, b) -> a` 不是"声明这里不并行"，而是直接丢弃右侧部分结果、违反 combiner 契约。顺序流下结果可能正确，只因为当前实现没有调用 combiner；并行流下则可能静默丢数据。
+
+当元素类型 `E` 与状态类型 `S` 不同，且部分结果只有"重放到一半的状态 S"时，通常不存在通用的合法 combiner。例如事件重放与逐条规则定价，用显式循环或 Java 24+ 的 `Gatherers.fold` 表达顺序左折叠，往往最诚实。但这**不等于所有有顺序依赖的折叠都不可并行**：如果能把每个分段表示为可结合的变换，就可以先并行构造部分变换，再按 encounter order 组合。纯函数的 `andThen` 就是一个例子：
+
+```java
+// modifiers 已按规则顺序排列，且都是无副作用的 UnaryOperator<BigDecimal>
+UnaryOperator<BigDecimal> composed = modifiers.parallelStream().reduce(
+    UnaryOperator.identity(),
+    (left, right) -> value -> right.apply(left.apply(value)));
+BigDecimal result = composed.apply(baseAmount);
+```
+
+这里并行组合的是**函数**，不是各分段独立算出的金额；`identity` 是函数组合的单位元，函数组合满足结合律而不要求交换律。对三条轻量规则，显式循环通常仍更简单、更快，本例用于说明理论边界，而不是建议为并行而并行。类型类视角下的单位元、结合律与 Monad，可分别参见[理论篇第 2、3 章](java-functional-typeclass-guide.md#2-地基semigroup-与-monoid)。
+
+### 4.7 Stream 的消费、非干扰与资源边界
+
+Stream 是惰性管道，不是可反复遍历的集合。一个 Stream 只能被操作一次；终止操作会消费它，再次调用中间或终止操作属于非法复用，实现通常抛出 `IllegalStateException`，但规范不保证所有复用都能被检测：
+
+```java
+Stream<String> stream = Stream.of("a", "b");
+long count = stream.count();
+// stream.map(String::toUpperCase);  // 非法：stream 已被消费
+```
+
+从管道执行开始到终止操作完成，除并发源等明确允许的场景外，不应修改底层数据源；传给 `map` / `filter` 等操作的行为参数也应非干扰、通常无状态。修改源、依赖共享可变状态或依赖副作用的可见性，都可能在顺序与并行执行之间产生不同结果。
+
+大多数集合流不需要显式关闭，但 I/O 源流不同：`Files.lines()`、`Files.walk()`、jOOQ `fetchStream()` 等会持有文件、游标等资源，**终止操作只消费流，不会替你关闭外层流**。应使用 try-with-resources：
+
+```java
+// 调用方需处理 IOException
+try (Stream<String> lines = Files.lines(path)) {
+    List<String> nonBlank = lines
+        .filter(line -> !line.isBlank())
+        .toList();
+} // 在这里关闭流及其文件资源
+```
 
 ---
 
@@ -370,15 +419,17 @@ public Optional<User> findByEmail(String email) {
     return Optional.ofNullable(userRepository.find(email));
 }
 
-// 错误：将 Optional 用于字段或方法参数
+// 通常避免：Optional 主要用于返回类型，字段会增加包装与序列化/映射成本
 public class User {
-    private Optional<String> nickname;  // 反模式！增加包装开销且无意义
+    private Optional<String> nickname;  // 默认不推荐；若确有价值，应说明序列化与空值契约
 }
 
-public void process(Optional<Order> order) {  // 反模式！参数应通过重载处理
+public void process(Optional<Order> order) {  // 通常优先考虑重载或明确的空值契约
     // ...
 }
 ```
+
+JDK 的准确口径是 Optional **主要（primarily）用于返回类型**，并非语言层面禁止字段或参数。默认避免是因为字段会增加包装、序列化与 ORM 映射成本，可选参数则通常可由重载表达得更清楚；如果某个受控 API 确实从 Optional 参数获益，应明确其"变量本身不为 null"等契约，而不是把反模式标签当作绝对禁令。
 
 ### 5.2 Optional 的函数式操作
 
@@ -406,6 +457,17 @@ if (order != null) {
     }
 }
 ```
+
+**`orElse` 与 `orElseGet` 不是同一件事。** `orElse(fallback)` 的参数遵循 Java 普通实参求值规则，即使 Optional 有值，`fallback` 表达式也会先执行；`orElseGet(supplier)` 只在 Optional 为空时调用 supplier：
+
+```java
+String cached = "default";
+String a = optionalName.orElse(cached);                    // 已有、廉价的默认值
+String b = optionalName.orElseGet(this::loadDefaultName); // 仅在为空时执行昂贵或带副作用的逻辑
+// optionalName.orElse(loadDefaultName());                 // 即使有值也会先调用 loadDefaultName()
+```
+
+因此，昂贵构造、远程调用或带副作用的默认逻辑应使用 `orElseGet`；已经存在的常量或廉价值使用 `orElse` 更直接。
 
 ### 5.3 Optional 与异常处理的结合
 
@@ -637,9 +699,8 @@ public class DataProcessor {
             .reduce(aggregator);   // 步骤 3：聚合为单个值（可定制）
     }
 
-    // 预配置的变体：求所有已完成订单的金额总和
-    // 注：本节为贴合金额语义将 getAmount 视为 BigDecimal；前文示例（如 summingDouble、
-    //     getAmount() > 1000）将其作为 double 使用。概念代码以演示为主，落地请以实际模型类型为准。
+    // 预配置的变体：求所有已完成订单的金额总和。
+    // 全篇 Order.getAmount() 统一视为 BigDecimal；需要 double 统计的 4.4 节已显式转换并说明精度边界。
     public Optional<BigDecimal> sumOrderAmounts(List<Order> orders) {
         return process(
             orders,
@@ -654,6 +715,8 @@ public class DataProcessor {
 ### 6.6 从模式重构到领域重构：ADT 与纯函数聚合
 
 前五节的重构都发生在"类的方法内部"——用函数参数替换策略对象、用 `Consumer` 替换建造者。函数式编程对 OOP 更深层的反哺，发生在**领域模型本身的结构**上：将不可变模型建模为代数数据类型（Algebraic Data Type, ADT），将行为建模为纯函数——《函数响应式领域建模》的两条核心原则。Java 的 sealed interface（和类型，表达"或"）+ record（积类型，表达"与"）+ switch 模式匹配（穷举解构），已经足以在语言层面原生表达这套范式，无需引入额外依赖——这也与 Java 社区倡导的 Data-Oriented Programming 实践一致。
+
+**语法地图**：sealed interface 用 `permits` 限定子类型全集；record 声明数据组件并生成访问器与构造器；Java 21 的 record pattern（如 `case Priced(var validated, var total)`）在分支中直接解构组件，switch 则可对 sealed 类型全集做编译期穷举检查。完整模式匹配示例见 9.2 节，下面先聚焦它们如何表达领域约束。
 
 **（a）用 ADT 建模领域状态机**
 
@@ -727,7 +790,7 @@ static <C, S, E> List<E> handle(Decider<C, S, E> decider, List<E> history, C com
 }
 ```
 
-**为什么是循环而不是 `Stream.reduce`？** 元素类型 `E` 与状态类型 `S` 不同，语法上确实只能走 3 参数的 `reduce(identity, accumulator, combiner)`——但它的契约要求 combiner 能正确**合并并行产生的部分结果**（并满足 `combiner.apply(u, identity)` 等于 `u` 的兼容性）。事件重放的状态由事件顺序决定，两个"重放到一半"的状态之间不存在通用的合并函数；偷懒写 `(a, b) -> a` 看似只是"声明不支持并行"，实际是违反契约——顺序流下结果正确，只因为当前实现恰好不调用 combiner，一旦并行执行，部分结果会被静默丢弃（7.2 节有实测对照）。另注：**保持 encounter order 的归约并不要求交换律，要求的是结合律与契约兼容**；而依赖先后顺序的折叠本质上不可并行，用显式循环（或 Java 24+ 的 `Gatherers.fold`，见 9.1 节）表达这一约束，比写一个不可能满足契约的 combiner 诚实得多。
+**为什么是循环而不是 `Stream.reduce`？** 元素类型 `E` 与状态类型 `S` 不同，若使用三参数 `reduce(identity, accumulator, combiner)`，就必须为并行产生的部分状态提供合法 combiner；而两个"重放到一半"的状态之间通常不存在通用合并函数。偷懒写 `(a, b) -> a` 会丢弃右侧结果、违反契约，顺序流下正确只是因为当前实现恰好不调用 combiner。这里选择显式循环，是因为**仅以状态 S 作为部分结果**时没有通用并行归约；并不是说所有保持顺序的折叠都不可并行——若能把分段表示为可结合的变换，仍有并行组合的可能，完整契约与函数组合反例见 4.6 节。Java 24+ 的 `Gatherers.fold` 则是顺序左折叠的库表达（见 9.1 节）。
 
 Decider 是领域层的纯组件：不落库、不发消息、不感知任何框架，因此可以对其做确定性的单元测试——给定命令与状态，断言产生的事件。注意"穷举"的准确边界：sealed 的**类型分支**可以穷举；命令与事件的内容空间（金额、SKU、序列）通常巨大甚至无界，输入空间层面依靠的是可重放与性质测试，而非字面穷举。持久化、消息发布等副作用被推到外层——这正是 7.1 节将展开的"函数式核心，命令式外壳"分层。
 
@@ -801,7 +864,9 @@ public class OrderProcessingService {
 
         List<String> validationErrors = checked.stream()
             .filter(c -> !c.issues().isEmpty())
-            .map(c -> "Order %s invalid: %s".formatted(c.order().getId(), String.join("; ", c.issues())))
+            .map(c -> "Order %s invalid: %s".formatted(
+                c.order() == null ? "<null>" : c.order().getId(),
+                String.join("; ", c.issues())))
             .toList();
 
         // 通过校验的订单才进入处理；处理失败（定价、库存保留等异常）以 Failed 形式保留
@@ -933,7 +998,9 @@ public class PricingRuleEngine {
 }
 ```
 
-**为什么不写成 `rules.stream().map(PricingRule::modifier).reduce(baseAmount, (a, m) -> m.apply(a), (a, b) -> a)`？** 这正是 6.6 节讨论过的契约陷阱：3 参数 `reduce` 的 combiner 必须能把并行产生的部分结果正确合并（且满足 `combiner(u, identity) == u` 的兼容性），`(a, b) -> a` 直接丢弃右侧结果，明确违反契约。顺序流下它碰巧得到正确答案——只是当前实现恰好不调用 combiner；换成并行流结果就静默出错：按上面三条规则（VIP 85 折 → 大单 9 折 → 首单减 50）、初始金额 1000 实测，顺序流稳定得到 715，并行流得到错误值（实测一组常见分段下为 850，具体错值取决于分段方式）。另一个常见误解是"要并行就得让修饰函数可交换"——保持 encounter order 的归约并不要求交换律，要求的是结合律与契约兼容；本场景的真正问题是规则之间有先后依赖（修饰序列不可结合），**单笔订单的定价本质上不可并行**。可以并行的是外层——多笔订单各自同时定价；这与"规则本身被并行执行"是两回事。Java 24+ 也可以用 `Stream.gather(Gatherers.fold(...))` 表达这类顺序折叠（见 9.1 节）。
+**为什么不写成 `rules.stream().map(PricingRule::modifier).reduce(baseAmount, (a, m) -> m.apply(a), (a, b) -> a)`？** `(a, b) -> a` 直接丢弃右侧部分结果，既不能满足 identity 兼容性，也不是合法的分段合并；顺序流下碰巧正确，只是因为当前实现不调用 combiner。按上面三条规则、初始金额 1000 实测，顺序循环得到 715，非法三参数 `reduce` 在一组常见并行分段下得到 850，具体错值取决于分段方式。
+
+但这只证明**以金额为部分结果的这个归约表示不成立**。修饰函数本身可以结合：纯 `UnaryOperator<BigDecimal>` 可以用 `identity` 与 `andThen` 并行构造部分函数，再按规则顺序组合，仍得到 715；完整代码与契约解释见 4.6 节。对这里三条轻量规则，显式循环最清晰，并行组合没有实际收益；更常见、也更有价值的并行粒度是多笔订单分别定价。Java 24+ 还可以用 `Stream.gather(Gatherers.fold(...))` 表达单笔订单的顺序折叠（见 9.1 节）。
 
 ### 7.3 示例三：函数式错误处理
 
@@ -1050,8 +1117,10 @@ long fast = IntStream.range(0, 1_000_000).asLongStream().sum();
 - 操作无状态、无副作用
 - 考虑共享 ForkJoinPool 的隔离性
 
+下面是一种在当前 OpenJDK 常见实现中可工作的自定义池写法，但**不是 Stream API 保证的隔离机制**：规范不承诺 parallel stream 一定选择调用线程所在的自定义池，也不承诺所有相关工作都只发生在那里。若资源隔离、并发上限是硬要求，应显式拆分任务并交给指定 Executor，而不是依赖这个实现技巧。以下示例仅用于说明该技巧及其生命周期处理：
+
 ```java
-// 自定义 ForkJoinPool 隔离长时间运行的并行流
+// 实现相关的自定义 ForkJoinPool 写法，不作为跨 JVM 的隔离保证
 ForkJoinPool customPool = new ForkJoinPool(4);
 try {
     return customPool.submit(() ->
@@ -1067,8 +1136,9 @@ try {
     Throwable cause = e.getCause();
     throw cause instanceof RuntimeException re ? re : new RuntimeException(cause);
 } finally {
-    customPool.shutdown();  // 停止接收新任务并等待已提交任务完成；
-                            // 不会中断正在执行的任务——需要中断用 shutdownNow()
+    customPool.shutdown();  // 不再接收新任务，已提交任务继续执行；本方法不等待它们结束
+                            // shutdownNow() 也只是尽力中断，不保证任务立即停止；
+                            // 需要阻塞等待终止时使用 awaitTermination(...)
 }
 ```
 
@@ -1128,7 +1198,7 @@ public static <T> Consumer<T> logged(String stage, Logger log) {
 }
 ```
 
-使用 `peek` 有一条硬边界：它**只适合辅助观察，不保证逐元素执行**。最典型的反例：`Stream.of(1, 2, 3).peek(x -> log.debug("{}", x)).count()` 返回 3，而 `peek` 一次都不会执行——流源可直接给出大小且管道无元素过滤时（JDK 9+ 优化），`count()` 不遍历管道；短路操作提前结束也会让部分元素根本不流经后续阶段。因此 `peek` 绝不能用于必须发生的审计、计数或业务副作用——那些逻辑属于 `forEach`、`collect` 等终止操作，或干脆独立成方法。
+使用 `peek` 有一条硬边界：它**只适合辅助观察，不保证逐元素执行**。最典型的反例：`Stream.of(1, 2, 3).peek(x -> log.debug("{}", x)).count()` 返回 3，而 `peek` **可能一次都不执行**——在当前 OpenJDK 实现中，这个已知大小的源配合 `count()` 会跳过整个元素管道；从规范角度看，`count()` 在能直接得到大小时允许不遍历源、也不执行中间操作。短路操作提前结束也会让部分元素根本不流经后续阶段。因此 `peek` 绝不能用于必须发生的审计、计数或业务副作用——那些逻辑属于 `forEach`、`collect` 等终止操作，或干脆独立成方法。
 
 ### 8.4 内存管理与逃逸分析
 
@@ -1163,7 +1233,7 @@ List<Double> movingAvg = Stream.of(1, 2, 3, 4, 5, 6)
 // 结果: [2.0, 3.0, 4.0, 5.0]
 ```
 
-除窗口操作外，`Gatherers` 类还内置了 `fold`（顺序折叠：增量累积、流结束时产出单个结果——正是 6.6 与 7.2 节"保持顺序的左折叠"的库表达）、`scan`（前缀扫描）与 `mapConcurrent`（有界并发映射）。值得一提的是 Gatherer 体系对顺序性的处理：不适合并行的 gatherer 可以不提供 combiner（如 `windowFixed`，JEP 485 的示例注释明确说明省略 combiner 是因为该操作"本质上顺序、不可并行化"），库会按 encounter order 顺序求值——"本质上顺序"由此成为 API 层面的显式声明；对比之下，3 参数 `reduce` 强制你为一个满足不了契约的 combiner 编造实现（6.6 节的陷阱）。
+除窗口操作外，`Gatherers` 类还内置了 `fold`（顺序折叠：增量累积、流结束时产出单个结果——正是 6.6 与 7.2 节"保持顺序的左折叠"的库表达）、`scan`（前缀扫描）与 `mapConcurrent`（有界并发映射）。值得一提的是 Gatherer 体系对顺序性的处理：不适合并行的 gatherer 可以不提供 combiner（如 `windowFixed`，JEP 485 的示例注释明确说明省略 combiner 是因为该操作"本质上顺序、不可并行化"），库会按 encounter order 顺序求值——"本质上顺序"由此成为 API 层面的显式声明；对比之下，当部分结果只有无法通用合并的金额或状态时，三参数 `reduce` 仍会要求你提供该表示下无法合法实现的 combiner（见 4.6 节）。
 
 ### 9.2 模式匹配与 Record 模式的融合
 
@@ -1228,4 +1298,6 @@ public Response handleRequest(Request request) throws Exception {
 
 ---
 
-*本文基于 Java 21-25 版本特性撰写，第 7 章三个示例相互独立、均为概念演示（编排边界与生产前提见 7.1 节末尾说明）；落地时请结合实际项目上下文与依赖（Spring、Lombok、具体 JDK 版本）适配，涉及并行与性能的结论以实际基准测试为准。*
+*版本基线与示例边界见文首说明；落地时请结合实际项目上下文与依赖（Spring、Lombok、具体 JDK 版本）适配。*
+
+**继续阅读**：[姊妹篇：Java 函数式生态与领域建模参考](java-functional-ecosystem-guide.md) → [理论篇：函数式类型类知识体系](java-functional-typeclass-guide.md)。

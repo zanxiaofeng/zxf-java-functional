@@ -1,6 +1,10 @@
 # 函数式类型类知识体系：从合并、变换到效果组合
 
-> 本文是[《Java 函数式编程深度解析：从理论根基到 FP 与 OOP 的融合实践》](java-functional-programming-guide.md)（下称"主篇"）与[《Java 函数式生态与领域建模参考》](java-functional-ecosystem-guide.md)（下称"姊妹篇"）的第三篇。主篇讲 Java 的语言机制（Lambda、Stream、Optional），姊妹篇讲生态里的库与框架，本文补上第三块拼图：**这些容器操作背后的统一理论语言——类型类（Type Class）体系**。主篇 5.2 节的 `Optional.flatMap`、4.4 节的 `Collector`、姊妹篇 3.1 节的 `Validation.combine(...).ap(...)`，在这套语言里都有确切的名字与位置。示例签名采用统一的**伪代码记法**——Scala 风格的类型参数语法加 `×` / `→` 的函数式记法，并非严格的 Haskell / Cats 原生语法（类型类层级与命名以 Haskell base 与 Scala Cats 为准，这两个生态中体系最成体系），每节末尾给出"回望 Java"的衔接注解。
+> **系列导航**：[主篇：Java 函数式编程深度解析](java-functional-programming-guide.md) → [姊妹篇：Java 函数式生态与领域建模参考](java-functional-ecosystem-guide.md) → 理论篇（本文）。推荐按此顺序阅读。
+
+> 本文是主篇与姊妹篇的第三篇。主篇讲 Java 的语言机制（Lambda、Stream、Optional），姊妹篇讲生态里的库与框架，本文补上第三块拼图：**这些容器操作背后的统一理论语言——类型类（Type Class）体系**。主篇 5.2 节的 `Optional.flatMap`、4.6 节 `reduce` 的单位元与结合律、姊妹篇 3.1 节的 `Validation.combine(...).ap(...)`，都能在这套语言里找到对应坐标；但通用 `Collector<T,A,R>` 还包含 finisher 与 characteristics，不能整体归约为 Monoid。
+>
+> 示例签名采用统一的**伪代码记法**——Scala 风格的类型参数语法加 `×` / `→` 的函数式记法，并非严格的 Haskell / Cats 原生语法；类型类层级与命名以 Haskell base 与 Scala Cats 为准。每节末尾给出"回望 Java"的衔接注解。**核心阅读路径是第 1—4、9—10 节；第 5—8 节为可选进阶**，不必先掌握 Comonad、Profunctor 与 Transformer 才能使用前面的核心体系。
 
 ## 目录
 
@@ -12,7 +16,7 @@
 - [6. 光学结构：Lens 与不可变数据](#6-光学结构lens-与不可变数据)
 - [7. 效果叠加：Monad Transformer](#7-效果叠加monad-transformer)
 - [8. 范畴论背景](#8-范畴论背景)
-- [9. 总览：类型类全景与 Java 对应](#9-总览类型类全景与-java-对应)
+- [9. 总览：本文核心类型类图谱与 Java 对应](#9-总览本文核心类型类图谱与-java-对应)
 - [10. 总结](#10-总结)
 - [11. 时效性说明与状态快照](#11-时效性说明与状态快照)
 
@@ -22,7 +26,7 @@
 
 类型类描述的是**一组类型共同具备的能力**：它类似接口，但有三点关键差异——其一，它更强调"某个类型支持哪些操作"（能力声明），而非"某个对象暴露哪些方法"（行为契约）；其二，它允许**为已有类型补充实例**，不需要修改类型本身的定义；其三，类型类除签名外还附带**定律**（law，如结合律），但定律是文档契约——编译器检查的只是"实例提供了签名要求的方法"，不会（也无法）证明实例满足定律。Cats 的 cats-laws + Discipline 能把定律变成可运行的属性测试，但那是测试期的保障，不是编译期的。这个"类型与能力分离、事后挂接"的设计，是函数式库能为一整套容器统一提供 `map` / `combine` / `traverse` 的前提。
 
-Haskell 用类型类表达这些能力；Scala 的 Cats、TypeScript 侧的 Effect（前身为 fp-ts，现已官方并入 Effect-TS 生态，见第 11 节）等库提供了对应抽象。
+Haskell 用类型类表达这些能力；Scala 的 Cats 提供对应抽象。TypeScript 侧的 fp-ts 已宣布正在并入 Effect-TS 生态（README 使用 "is joining / is officially merging"，而不是宣布合并已经全部完成），并称 Effect-TS 是 fp-ts v2 的继任者；fp-ts v2 仍可维护使用，本文对新项目的建议是优先评估 Effect，见第 11 节。
 
 理解这套体系时，关键不是背名字，而是看清**每一层解决什么组合问题**：
 
@@ -69,7 +73,17 @@ combine(empty, x) == x == combine(x, empty)
 Monoid extends Semigroup
 ```
 
-> **回望 Java**：`java.util.function.BinaryOperator<T>` 的形状就是一个 Semigroup 操作（`T × T → T`），但它是**无定律的**——JDK 不承诺结合律，也没有 `empty`。真正的 Monoid 折叠出现在两处：`Stream.reduce(identity, op)`（JDK 文档明确要求 `identity` 必须是累加操作的单位元——违反它会在并行流下产生错误结果，这是 Monoid 定律从纸面进入工程契约的直接实例）；以及 `Collectors.toList()` 这类收集器——"遍历 + 列表拼接"正是 List Monoid 的折叠。Java 没有实例机制，所以"同一类型的多个 Monoid"只能靠命名区分，例如 `BinaryOperator.maxBy()` 与 `minBy()` 实质是两个不同 Semigroup 的构造器。
+> **回望 Java**：`java.util.function.BinaryOperator<T>` 的形状就是一个 Semigroup 操作（`T × T → T`），但它是**无定律的**——JDK 不承诺结合律，也没有 `empty`。真正的 Monoid 折叠出现在两处：`Stream.reduce(identity, op)`（JDK 文档明确要求 `identity` 必须是累加操作的单位元——违反它会在并行流下产生错误结果，这是 Monoid 定律从纸面进入工程契约的直接实例）；以及 `Collectors.toList()` 这类收集器——"遍历 + 列表拼接"正是 List Monoid 的折叠。Java 没有实例机制，所以"同一类型的多个 Monoid"只能靠命名区分，例如 `BinaryOperator.maxBy()` 与 `minBy()` 实质是两个不同 Semigroup 的构造器。完整的 reduce 契约与并行边界见[主篇 4.6 节](java-functional-programming-guide.md#46-reduce-契约顺序折叠与并行边界)。
+
+### 2.3 一阶类型类：Eq、Ord 与 Show
+
+并非所有常用类型类都作用于容器构造器。`Eq[A]` 表达等价关系，`Ord[A]` 表达全序，`Show[A]` 表达可读的稳定渲染；它们与 `Semigroup[A]` 一样只需具体类型参数，因此 Java 可以用泛型接口加显式实例表达，不受 HKT 限制。
+
+- `Eq` 要求自反、对称、传递；Java `equals()` 是 API 落点，但具体类仍须自己满足这些契约，并与 `hashCode()` 协调。
+- `Ord` 要求全序性质；`Comparator<T>` 提供同形操作，但"排序结果一致"与 `equals()` 是否一致是两个契约，Java 并不强制二者相同。
+- `Show` 强调可诊断、稳定的表示；Java `toString()` 可视为形状相近的落点，却不自动携带 Show 的全部语义约定。
+
+这组一阶类型类也再次说明：Java 缺的是统一实例求解与定律保障，不是所有类型类接口都无法表达。
 
 ---
 
@@ -105,11 +119,24 @@ ap: F<A → B> × F<A> → F<B>
 pure: A → F<A>        （把普通值提升进上下文）
 ```
 
+Applicative 不只有两个签名，还需满足四条定律（沿用本文伪代码记法）：
+
+```text
+ap(pure(x -> x), fa) == fa                                      （恒等）
+ap(pure(f), pure(a)) == pure(f(a))                               （同态）
+ap(ff, pure(a)) == ap(pure(f -> f(a)), ff)                       （互换 interchange）
+ap(ap(ap(pure(compose), ff), fg), fa)
+  == ap(ff, ap(fg, fa))                                          （复合）
+```
+
+其中 `compose(f, g, x) = f(g(x))` 是普通函数复合；若 `ff: F<B → C>`、`fg: F<A → B>`、`fa: F<A>`，复合律要求两种分组方式得到同一 `F<C>`。这些定律与 `map(fa, f) == ap(pure(f), fa)` 一起，才把 `pure` / `ap` 约束成 Applicative，而不只是两个碰巧同名的方法。
+
 Applicative 的典型用途是**组合多个互相独立的上下文参数**。两个 `Option` 可以用 `mapN` 组合：都为 `Some` 时得到组合结果，任一为 `None` 时整体为 `None`。这里的"**独立**"是关键定语：后一个参数的计算**不依赖**前一个参数的结果——参数之间没有数据依赖。但两个常见推论都必须收着说。**其一，独立不等于可并行**：Applicative 的结构为并行提供了空间，却不承诺并行执行——参数即使没有数据依赖，副作用也可能冲突（写同一个文件、争用同一把锁、要求互斥访问同一资源），因此像 `IO` 这样的实例通常**顺序**求值，"是否并行"是具体实例与执行策略层的事。**其二，错误累积不是 Applicative 的通用保证**，而是特定实例的选择：
 
-- `Option` / `Either` 的 `mapN`：**短路**——任一失败即整体失败，后续校验不再执行；
-- `Validated` 的 `mapN`：**累积**——所有校验都执行，错误用 `Semigroup` 合并上报（注意只需要错误类型有 Semigroup——合并用不到单位元，还谈不上 Monoid）；
-- `IO` / `Future` 的 `mapN`：执行所有效果，失败语义随实例（`Future` 短路在第一个异常）。
+- `Option` / `Either` 的 `mapN`：组合结果 **fail-fast**——任一失败即整体失败；但在 Scala 等严格求值环境下，作为参数传入的表达式可能已经构造或执行，`mapN` 本身不承诺"后续参数不求值"。
+- `Validated` 的 `mapN`：组合所有已构造的参数并累积错误，错误用 `Semigroup` 合并（不需要单位元，因此不要求 Monoid）；校验逻辑何时执行仍取决于参数如何构造。
+- Cats Effect `IO` 的普通 `mapN`：**顺序组合且失败短路**，前一步失败后不会运行后续 IO；需要并行时使用 `parMapN`，其失败会取消未完成任务。
+- Scala `Future`：通常在 `Future.apply` 创建时就已调度，`mapN` 组合的是已启动计算的结果；整体失败不累积错误，也不能笼统说成 `mapN` 自己"执行所有效果"。
 
 把"`Validated` 的累积"说成"Applicative 的累积"，就如同把"`Future` 的异步"说成"Applicative 的异步"——都是把实例性质误当成层级保证。
 
@@ -139,9 +166,15 @@ flatMap(m, pure) == m                                           （右单位）
 flatMap(flatMap(m, f), g) == flatMap(m, x -> flatMap(f(x), g))  （结合律）
 ```
 
-结合律可浓缩为一句：链式展开的结果必须与"先组合再展开"一致——`flatMap` 真的消除了嵌套，而不是再包一层。此外 Monad 的操作与 Applicative 必须保持一致：`ap(pure(f), m) == map(m, f)`，同一类型的两套 API 不能各说各话。值得澄清的是"`flatMap` 就是压平"这个常见印象：`flatMap` ≡ `map` + `join`（`join: F<F<A>> → F<A>`），压平只是表象；真正的能力增量是**序列化**——后一步的函数拿到前一步的**值**才能构造下一步计算，"能压平"是这个依赖能力的副产品。
+结合律可浓缩为一句：链式展开的结果必须与"先组合再展开"一致——`flatMap` 真的消除了嵌套，而不是再包一层。此外，同一类型的 Monad、Applicative 与 Functor 不能各说各话。`ap(pure(f), m) == map(m, f)` 只是 Functor 一致性；还必须满足一般的 Monad/Applicative 一致性：
 
-这层依赖能力也解释了一个经典设计取舍：**`Validated` 为什么停留在 Applicative 层、不提供 Monad 实例**。`flatMap` 的语义是"拿到上一步的结果才能决定下一步"，失败时自然短路——这与错误累积直接冲突（累积要求失败后继续执行其余校验）。所以 Cats 的 `Validated` 刻意不实现 Monad，需要链式时经 `Either` 桥接（`toEither` 转过去 `flatMap`，再转回来）；`flatMap` 与错误累积的冲突由签名决定，是实现绕不开的结构性矛盾，不是工程不便。
+```text
+ap(ff, fa) == flatMap(ff, f -> map(fa, f))
+```
+
+并且 Applicative 的 `pure` 必须与 Monad 左、右单位律中的 `pure` 相同。值得澄清的是"`flatMap` 就是压平"这个常见印象：`flatMap` ≡ `map` + `join`（`join: F<F<A>> → F<A>`），压平只是表象；真正的能力增量是**序列化**——后一步的函数拿到前一步的**值**才能构造下一步计算，"能压平"是这个依赖能力的副产品。
+
+这层依赖能力也解释了一个经典设计取舍：**Cats 的 `Validated` 为什么没有与它那个错误累积型 Applicative 相容的 Monad 实例**。依赖式 `flatMap` 失败时自然短路，而累积型 `ap` 要求合并各独立参数的错误；两者同时采用会违反上面的 `flatMap` / `ap` 一致性定律。若 `flatMap` 与 `ap` 都采用短路语义，可以另作一致的 Monad 设计，但就失去了 Cats `Validated` 的累积型 Applicative。Cats 因此只提供后者；需要链式时经 `Either` 桥接（`toEither` 转过去 `flatMap`，再转回来）。问题不是工程实现不够努力，而是不能同时拥有这两套互相冲突的组合语义。
 
 三者关系通常写成：
 
@@ -151,17 +184,41 @@ Functor ⊂ Applicative ⊂ Monad
 
 可以概括为：**Functor 只能变换；Applicative 能组合多个独立上下文参数；Monad 能根据前一步结果决定后一步。能力逐层增强，适用范围逐层缩小**——每个 Monad 都是 Applicative，每个 Applicative 都是 Functor；反过来不成立。
 
-> **回望 Java**：这一轴在 JDK 里的对应物最完整。`Optional.map` / `Stream.map` / `CompletableFuture.thenApply` 是 Functor（`map`）；`Optional.flatMap` / `Stream.flatMap` / `CompletableFuture.thenCompose` 是 Monad（`flatMap`/bind；主篇 5.2 节的链式空值处理、7.3 节手写的 `Result` 管道都是 Monad 链）。Applicative 这一层要分两句话说：JDK 缺的是**统一命名的抽象**——没有横跨容器的 `pure` / `ap` / `mapN` 接口；但**组合能力散落在具体容器上**，`CompletableFuture` 就是 JDK 里 Applicative 结构最完整的容器：
+> **回望 Java：先看 API 形状，再谈定律**
+>
+> `Optional.map` / `Stream.map` / `CompletableFuture.thenApply` 与 Functor 的 `map` 同形；`Optional.flatMap` / `Stream.flatMap` / `thenCompose` 与 Monad 的 bind 同形；主篇 5.2 节的空值链与 7.3 节的 `Result` 管道也可按 Monad 链理解。但**同形不等于已经证明 lawful instance**：还必须限定纯函数、total mapper（对定义域内每个输入都有合法结果）、null 规则、异常与副作用，并定义结果等价关系。
+>
+> `Optional.map` 在完整 Java `Function` 域上就有 Functor 复合律反例：
+>
+> ```java
+> Function<String, String> g = s -> null;
+> Function<String, String> f = s -> "ok";
+>
+> Optional.of("x").map(g).map(f);       // Optional.empty
+> Optional.of("x").map(g.andThen(f));   // Optional[ok]
+> ```
+>
+> 因为 JDK 规定 mapper 返回 null 时 `map` 得到 empty。`Stream` 另有一次性消费、惰性及 null mapped stream 等边界；`CompletableFuture` 则必须先说明按对象身份、最终结果还是包含调度/取消行为来比较。下文与第 9 节表格因此只说"同形落点"，不无条件宣布它们是合法 Functor / Monad。
+>
+> **`CompletableFuture` 的 Applicative 同形结构**：
 >
 > | 类型类操作 | `CompletableFuture` 对应 |
 > |---|---|
 > | `pure` | `completedFuture(x)` |
 > | `map` | `thenApply(f)` |
 > | `map2` | `thenCombine(other, fn)` |
-> | `ap` | `f.thenCombine(x, (fn, a) -> fn.apply(a))`（派生） |
+> | `ap` | `f.thenCombine(x, (fn, a) -> fn.apply(a))`（形状派生） |
 > | `flatMap` | `thenCompose(f)` |
 >
-> `CompletableFuture.completedFuture(20).thenCombine(CompletableFuture.completedFuture(22), Integer::sum).join()` 得到 `42`，就是一次 map2。两个边界要说清：其一，`thenCombine` 组合的是**结果**——两个上游何时、如何执行由各自的异步构造决定，`thenCombine` 本身不承诺并行；其二，它的失败语义是任一异常即整体以 `CompletionException` 失败，**不累积**错误。`Optional` 则是另一半现实：有 Functor/Monad 层的方法，却没有 mapN/组合操作——多个 `Optional` 参数的独立组合只能嵌套 `map`（得到 `Optional<Optional<...>>`）或手写。这正是"缺统一抽象"的落点形态：**每个容器补齐哪一层是各自的历史决定，没有系统性**。也因此，嵌套 `flatMap` 表达独立组合的代价是明确的：退化为 Monad 写法、丢失"参数独立"的结构语义（3.2 节：独立只是并行的必要条件）。库侧最接近的现成实现是姊妹篇 3.1 节 Vavr 的 `Validation.combine(...).ap(...)`——它正是用 Applicative 的结构实现错误累积（全部校验都执行、错误合并），而 `Either.flatMap` 链只会在第一个失败处短路。**"错误累积选 Applicative、错误短路选 Monad"**，这是类型类层级直接指导 API 设计的一个实例。
+> `CompletableFuture.completedFuture(20).thenCombine(CompletableFuture.completedFuture(22), Integer::sum).join()` 得到 `42`，展示的是 map2 形状。两个边界仍需分开：`thenCombine` 组合的是**结果**，两个上游何时、如何执行由各自的异步构造决定，它本身不承诺并行；任一上游异常会使整体失败，但不累积错误。
+>
+> **Optional 的独立组合只能手写 map2 形状**，例如：
+>
+> ```java
+> Optional<R> combined = a.flatMap(av -> b.map(bv -> combine(av, bv)));
+> ```
+>
+> 这使用 Monad 风格的嵌套 `flatMap` / `map`，没有独立命名的 `mapN` 抽象，也无法从 API 形状直接保留"两个参数独立"的结构信息。库侧最接近的现成实现是姊妹篇 3.1 节 Vavr 的 `Validation.combine(...).ap(...)`：它组合给定 Validation 值并用累积型 Applicative 合并错误；`Either.flatMap` 链则表达依赖式、失败短路的计算。**独立校验并累积错误时寻找累积型 Applicative；后续计算依赖前一步值并短路时使用 Monad**，这才是层级对 API 设计的直接指导。
 
 ---
 
@@ -193,7 +250,7 @@ traverse: F<A> × (A → G<B>) → G<F<B>>        （要求 G 有 Applicative �
 
 一句话对比：**Foldable 消费形状，Traversable 保留形状并组合效果**。
 
-> **回望 Java**：`Stream` 天生是 Foldable（`reduce` / `collect`，见第 2 节末注解），但 Traversable 在 JDK 中没有对应物，`List<Optional<T>> → Optional<List<T>>` 的翻转是 Java 的经典手写场景：
+> **回望 Java**：`Stream` 提供 `reduce` / `collect` 这类与 Foldable 同形的终止操作（见第 2 节末注解），但它一次性消费、允许副作用的 API 契约不能被省略，不能仅凭这些方法就是无条件宣布 lawful Foldable。Traversable 在 JDK 中没有统一对应物，`List<Optional<T>> → Optional<List<T>>` 的翻转是 Java 的经典手写场景：
 >
 > ```java
 > static <T> Optional<List<T>> sequence(List<Optional<T>> list) {
@@ -267,24 +324,32 @@ Lens 不是 Monad 那一系的类型类，而是一种**光学结构（optics）
 Lens[S, A] ≈ (get: S → A, set: (S, A) → S)
 ```
 
+任意 getter/setter 对还不构成 lawful Lens，至少应满足：
+
+```text
+set(s, get(s)) == s          （把原值设回，结构不变）
+get(set(s, a)) == a          （设置后能取回该值）
+set(set(s, a), b) == set(s, b)（连续设置等同于最后设置一次）
+```
+
 关键在于**组合**：从 `Person` 到 `Address` 的 Lens，可以和从 `Address` 到 `Street` 的 Lens 组合成从 `Person` 直接到 `Street` 的 Lens——而整个过程不修改原数据，`set` 返回新结构。这使"深路径更新"从层层解构变成一行组合调用，正是不可变数据（主篇 2.2 节的第三特征）在工程上可行的配套工具。
 
-现代函数式库中，Lens、Prism（聚焦可变体分支）、Traversal（聚焦多焦点）、Iso（双向同构）常被统称为光学结构，它们通常通过 Profunctor 等抽象实现（profunctor optics）——上节"Profunctor 是底层语言"即指此。
+现代函数式库中，Lens、Prism（聚焦和类型/ADT 的某个构造分支，匹配零或一个值）、Traversal（聚焦零个或多个焦点）、Iso（双向同构）常被统称为光学结构，它们通常通过 Profunctor 等抽象实现（profunctor optics）——上节"Profunctor 是底层语言"即指此。
 
-> **回望 Java**：record + 模式匹配（主篇 9.2 节）覆盖了 `get` 方向的解构，但"深路径不可变更新"仍需 `withX(...)` 样板层层展开。Java 生态没有主流 Lens 库；姊妹篇 3.1 节 Vavr 的持久化集合配合手写 `with` 方法是最接近的实践。此处理论的价值同样是**命名**：当"改一个嵌套字段要重建三层对象"的样板反复出现时，你知道它在别的生态里叫 Lens，有成熟的组合方案可借鉴。
+> **回望 Java**：record + 模式匹配（主篇 9.2 节）覆盖了 `get` 方向的解构，但"深路径不可变更新"仍需 `withX(...)` 样板层层展开。JDK 没有原生 Lens；姊妹篇 3.4 节的 Functional Java 提供 `Lens` / `Prism`，但项目长期未更新，日常 Java 代码仍常手写 `with` 方法。此处理论的价值同样是**命名**：当"改一个嵌套字段要重建三层对象"的样板反复出现时，你知道它在别的生态里叫 Lens，有成熟的组合方案可借鉴。
 
 ---
 
 ## 7. 效果叠加：Monad Transformer
 
-真实程序往往同时需要多种效果，例如"异步 + 错误处理"或"状态 + IO"。**Monad Transformer** 的思路是在一个 Monad 之上叠加另一个 Monad 的能力。例如 `OptionT[Future, A]` 在 `Future` 之上叠加了"可能为空"的效果。它不是一种新的 Monad，而是**一族构造器**：给定基础 Monad，产生增强版 Monad。
+真实程序往往同时需要多种效果，例如"异步 + 错误处理"或"状态 + IO"。**Monad Transformer** 不是新的类型类层级，而是一族**类型构造器**：给定基础 Monad，产生增强版 Monad。例如 `OptionT[F, A]` 包装 `F[Option[A]]`，其 `.value` 返回原嵌套值；当 `F` 有 Monad 实例时，`OptionT[F, *]` 自身也形成新的 Monad。`OptionT[Future, A]` 就是在 `Future` 上叠加"可能为空"的效果。
 
 需要如实说明的一点：Transformer 的组合顺序影响语义（`EitherT[Option, ...]` 与 `OptionT[Either, ...]` 语义不同），且嵌套越深、类型签名越重——这是 Cats 生态后来发展出 Tagless Final 等替代方案的现实背景。
 
 此外还有两个更高级的组合工具，属于理解前面核心层级之后的进阶内容：
 
 - **Free Monad**：把程序逻辑构建成纯数据结构（语法树），再交给解释器执行，从而实现**业务逻辑与执行方式的解耦**——一个"程序"，多个"解释器"（真实执行 / 测试桩 / 日志回放）。
-- **Arrow**：比 Monad 约束更弱、沿另一条轴泛化的计算管道抽象——正因为约束更弱，它容纳了一些不是 Monad 的类型（如某些流式自动机），适合组合"结构不依赖中间值"的复杂输入输出管道（解析器组合子是经典应用）。
+- **Arrow**：基本 Arrow 沿静态输入/输出管道轴泛化，表达能力不同于 Monad；它适合组合"结构不依赖中间值"的输入输出管道，也容纳一些不是 Monad 的类型（如某些流式自动机）。但不能笼统说整条 Arrow 轴都更弱：增加 `ArrowApply` 后可由中间值动态选择计算，与 Monad 等价。
 
 > **回望 Java**：JDK 没有 Transformer 的通用机制（缺高阶类型，见第 9 节），但"多效果叠加"的需求真实存在，Java 的惯用解法有三条路：其一，嵌套具体容器并手工解包——`CompletableFuture<Optional<T>>` 上 `thenCompose` 与 `orElse` 无法直接组合，工程上常退回命令式外壳（主篇 7.1 节"函数式核心，命令式外壳"正是这种退路的架构化）；其二，选用把特定效果组合**特化**进单一类型的库——如 Vavr 的 `Try` 把"计算 + 异常"并入一个容器——但这是逐案特化，不是通用叠加；其三，参照完整实现——Vavr 同样未提供通用 Transformer 家族（社区曾有 [`TryOptionT` 原型提案](https://github.com/vavr-io/vavr/issues/1868) 但未收编），JVM 上成体系的 Transformer 要到 Scala/Cats 里找，Java 侧最接近的对照阅读是姊妹篇 3.4 节 Functional Java 的经典 Monad 实现。
 
@@ -295,7 +360,7 @@ Lens[S, A] ≈ (get: S → A, set: (S, A) → S)
 这套类型类呈现"函子—应用子—单子"的层级，根源在范畴论。粗略地说：
 
 - **函子（functor）** 是范畴之间的映射，把对象映到对象、态射映到态射，并保持复合与单位——这正是 Functor 两条定律的来历；
-- **自然变换（natural transformation）** 是函子之间的映射，在两个容器之间转换并保持结构——`sequence`（4.2 节）的整体翻转 `F[G<A>] → G<F<A>]` 在这个视角下就是一个自然变换；
+- **自然变换（natural transformation）** 是函子之间的映射，在两个容器之间转换并保持结构——固定 Traversable `F` 与 Applicative `G` 时，`sequence`（4.2 节）可看作以 `A` 为自然性变量、位于复合自函子 `F ∘ G` 与 `G ∘ F` 之间的变换，而不是普通的 `F ~> G`；
 - **Monad 可以理解为自函子范畴上的 Monoid**（Mac Lane 的经典表述）：`pure` 是单位元，`join`（压平，`flatMap` 的另一半）是乘法——第 2 节的"合并"与第 3 节的"链式"在此汇合。
 
 Haskell 直接把这种层级写进类型类定义（自 GHC 7.10 / 2015 年起）：
@@ -305,22 +370,33 @@ class Functor f     => Applicative f where ...
 class Applicative m => Monad m       where ...
 ```
 
-同理，`Monoid` 自 GHC 8.4 / 2018 年起以 `Semigroup` 为超类。Scala 的 Cats 用 trait 继承表达相同的关系，且层级分得更细（`trait Monad[F[_]] extends Applicative[F] with FlatMap[F]`，在 Functor 与 Applicative 之间还细分出 `Apply`、`FlatMap` 等中间层，主线不变）。这些年份说明一件事：**层级是语言逐步精化出来的，不是一天设计成的**——Java 生态今天面临的"哪些操作该有什么关系"，Haskell 生态用了二十年才收敛到当前形态。
+同理，`Monoid` 自 GHC 8.4 / 2018 年起以 `Semigroup` 为超类。Scala 的 Cats 用 trait 继承表达关系，并把主线细分出分叉：`Functor` 之上有 `Apply`，`Apply` 分出 `Applicative` 与 `FlatMap` 两支，`Monad[F]` 再汇合二者（`trait Monad[F[_]] extends Applicative[F] with FlatMap[F]`）。因此 `FlatMap` 不是 Functor 与 Applicative 之间的直线中间层。可简记为：
+
+```text
+Functor
+  └─ Apply
+      ├─ Applicative ─┐
+      │               ├─ Monad
+      └─ FlatMap ─────┘
+```
+
+这些年份与层级说明一件事：**层级是语言逐步精化出来的，不是一天设计成的**——Java 生态今天面临的"哪些操作该有什么关系"，Haskell 生态用了二十年才收敛到当前形态。
 
 ---
 
-## 9. 总览：类型类全景与 Java 对应
+## 9. 总览：本文核心类型类图谱与 Java 对应
 
-把全文收拢为一张总表。第四列是"操作在 Java 中的落点"——注意 Java 的落点是**散落在各个具体容器上的同名方法**，而非统一的抽象：
+把全文收拢为一张总表。第四列是"操作在 Java 中的落点"——注意 Java 的落点是**散落在各个具体类型或容器上的同名方法**，而非统一的抽象：
 
 | 类型类 | 核心操作 | 解决的组合问题 | Java 中的落点 |
 |--------|----------|----------------|----------------|
 | Semigroup | `combine` | 值与值合并（结合律） | `BinaryOperator`（无定律承诺） |
 | Monoid | `empty` + `combine` | 有起点的合并、折叠 | `reduce(identity, op)`、`Collectors.toList()` |
-| Functor | `map` | 上下文内变换，保持结构 | `Optional.map` / `Stream.map` / `thenApply` |
-| Applicative | `pure` + `ap` | 组合**独立**上下文参数（失败语义与是否并行由实例决定） | `CompletableFuture` 的 `completedFuture` / `thenCombine`（pure/map2 形态）；Vavr `Validation.combine().ap()`——均无统一接口 |
-| Monad | `flatMap` | 依赖式链式组合、压平 | `Optional.flatMap` / `Stream.flatMap` / `thenCompose` |
-| Foldable | `foldMap` / `fold` | 折叠消费结构 | `Stream.reduce` / `collect` |
+| Eq / Ord / Show | `eqv` / `compare` / `show` | 等价、全序与稳定渲染 | `equals` / `Comparator` / `toString` 的同形落点；定律由具体类型保证 |
+| Functor | `map` | 上下文内变换，保持结构 | `Optional.map` / `Stream.map` / `thenApply` 的**同形落点**，非无条件 lawful 声明 |
+| Applicative | `pure` + `ap` | 组合**独立**上下文参数（失败语义与是否并行由实例决定） | `CompletableFuture` 的 `completedFuture` / `thenCombine`（pure/map2 形状）；Vavr `Validation.combine().ap()`——均无统一接口 |
+| Monad | `flatMap` | 依赖式链式组合、压平 | `Optional.flatMap` / `Stream.flatMap` / `thenCompose` 的**同形落点**，非无条件 lawful 声明 |
+| Foldable | `foldMap` / `fold` | 折叠消费结构 | `Stream.reduce` / `collect` 的同形落点；Stream 一次性消费等契约另行约束 |
 | Traversable | `traverse` / `sequence` | 保形遍历 + 效果组合 | 手写 `sequence`（4.2 节） |
 | Comonad | `extract` + `extend` | 从上下文取出并消费（对偶） | 无直接对应 |
 | Bifunctor | `bimap` | 双类型参数同时映射 | Vavr `Either.mapLeft` |
@@ -329,7 +405,7 @@ class Applicative m => Monad m       where ...
 | Lens 等光学结构 | `get` / `set` / 组合 | 不可变数据的可组合深焦点 | 手写 `withX` 样板（无组合机制） |
 | Monad Transformer | `OptionT[F, A]` 等 | 多效果叠加 | 合并型容器（`Promise<Result<T>>`）或命令式外壳 |
 
-**为什么 Java 无法把左列做成统一抽象？** 根源是 Java 泛型不支持高阶类型（Higher-Kinded Types，HKT）：无法写出"对任意容器构造器 F 抽象"的接口。一个 Functor 类型类在 Java 里的理想形态是这样的（**无法编译**）：
+**为什么 Java 无法把其中作用于类型构造器的条目做成统一抽象？** 根源是 Java 泛型不支持高阶类型（Higher-Kinded Types，HKT）：无法写出"对任意容器构造器 F 抽象"的接口。一个 Functor 类型类在 Java 里的理想形态是这样的（**无法编译**）：
 
 ```java
 // 伪代码：Java 不存在 F<?> 这样的类型参数——F 本身必须是"接受一个类型参数的构造器"
@@ -347,6 +423,7 @@ interface Functor<F<?>> {
 这套体系可以这样记忆：
 
 - **Semigroup / Monoid**：负责合并值——结合律 + 单位元，折叠的起点。
+- **Eq / Ord / Show**：负责一阶的等价、全序与稳定渲染——Java 可显式表达接口，但定律仍需具体类型遵守。
 - **Functor**：负责在上下文中变换值——结构不变。
 - **Applicative**：负责组合多个**独立**上下文参数——独立只是结构事实；错误累积、短路还是并行，由实例决定。
 - **Monad**：负责依赖式链式组合并压平上下文——上一步的值决定下一步。
@@ -363,13 +440,15 @@ interface Functor<F<?>> {
 
 ## 11. 时效性说明与状态快照
 
-本文涉及的库状态核查于 **2026 年 11 月**，来源为各项目官方渠道：
+本文涉及的库状态初核于 **2026 年 11 月**，并于 **2026-12-03** 复核关键一手来源：
 
-- **fp-ts / Effect**：fp-ts（gcanti）已官方并入 Effect-TS 生态，仓库 README 明确 Effect-TS 是 fp-ts v2 的继任者（"embodies what would be considered fp-ts v3"）；fp-ts v2 仍可维护使用，但新项目应首选 [Effect-TS](https://effect.website)。TypeScript 侧接触类型类体系，现应以 Effect 的文档为准。
-- **Cats**：2.13.0（2025 年 1 月发布），支持 Scala 2.12 / 2.13 / 3.3 及 Scala.js / Scala Native，Typelevel 生态持续活跃维护——本文所述 trait 层级（`Monad extends Applicative extends Functor`）以该版本为准。
+- **fp-ts / Effect**：[fp-ts README](https://github.com/gcanti/fp-ts) 使用 "is joining" / "is officially merging"，宣布正在并入 Effect-TS 生态，并称 Effect-TS 是 fp-ts v2 的继任者（"embodies what would be considered fp-ts v3"）；公告并未逐项记录组织合并的完成状态。fp-ts v2 仍可维护使用；对新项目，本文建议优先评估 [Effect](https://effect.website)。
+- **Cats**：2.13.0（2025 年 1 月发布），支持 Scala 2.12 / 2.13 / 3.3 及 Scala.js / Scala Native，Typelevel 生态持续活跃维护——本文所述 Cats 层级以该版本源码为准：`Apply` 分出 `Applicative` 与 `FlatMap`，`Monad` 汇合二者；"Monad extends Applicative"只是省略中间层的主线简写。
 - **Haskell base**：`Functor => Applicative => Monad` 超类链自 GHC 7.10（2015）确立；`Monoid` 以 `Semigroup` 为超类自 GHC 8.4（2018）确立。类别层级属于稳定事实，不随小版本变化。
 - Java 侧引用（Vavr、Functional Java、Pragmatica 等）的状态见姊妹篇第 7 节核查快照，本文不重复。
 
 ---
 
 *本文为《Java 函数式编程深度解析》系列的第三篇（理论篇），三篇独立成文、交叉引用。文中库状态以第 11 节核查日期为准；类型类定律表述为通行教学版本，严格形式以各库官方文档为准。*
+
+**系列回顾**：[主篇：语言机制与融合实践](java-functional-programming-guide.md) → [姊妹篇：生态与领域建模](java-functional-ecosystem-guide.md) → 理论篇（本文）。
